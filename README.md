@@ -1,109 +1,140 @@
-# Research Pipeline
+# researcher
 
-Pipeline deterministico per espandere e formalizzare un pensiero utente attraverso ricerca scientifica accreditata.
+> **Turn a raw idea into a formal, citation-backed research synthesis — deterministically.**
 
-## Setup
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![LLM](https://img.shields.io/badge/LLM-GitHub%20Models%20API-181717?logo=github&logoColor=white)](https://docs.github.com/en/github-models)
+[![Sources](https://img.shields.io/badge/sources-arXiv%20·%20PubMed%20·%20Semantic%20Scholar%20·%20OpenAlex-4c8cbf)](#accredited-sources)
+[![Reproducible](https://img.shields.io/badge/runs-fully%20reproducible-2ea44f)](#why-deterministic)
 
-```bash
-pip install -r requirements.txt
+`researcher` is a research automation pipeline: you give it a free-form thought
+("the impact of language models on human learning"), and it returns a structured
+Markdown synthesis where **every claim is backed by a verifiable citation** from
+peer-reviewed literature — retrieved live from four scholarly APIs, deduplicated,
+scored, and synthesized at `temperature=0`.
 
-# Richiede GitHub CLI (https://cli.github.com)
-gh auth login
-$env:GITHUB_TOKEN = (gh auth token)   # PowerShell
-# oppure
-export GITHUB_TOKEN=$(gh auth token)  # bash/zsh
+Unlike chat-based "deep research" tools, every run is **traceable and reproducible**:
+the full decision trail (input, decomposition, queries, papers, scores) is persisted
+as JSONL, and identical inputs produce identical outputs.
+
+## How it works
+
+```
+[Your idea]
+     │
+     ▼
+[1. Decomposition]        LLM, temperature=0
+     ├─ macro topic
+     ├─ 4–6 sub-questions
+     └─ per-source search queries
+     │
+     ▼  (parallel)
+[2. Retrieval]            arXiv · PubMed/Entrez · Semantic Scholar · OpenAlex
+     │
+     ▼
+[3. Dedup + Scoring]      citations 40% · recency 20% · semantic similarity 40%
+     │                    (embeddings: all-MiniLM-L6-v2, local)
+     ▼
+[4. Synthesis]            LLM, temperature=0 → Markdown with inline citations
+     │
+     ▼
+[5. Persisted run]        synthesis.md · papers_all.json · trace.jsonl
 ```
 
-> **Nota:** viene usato l'endpoint [GitHub Models](https://docs.github.com/en/github-models) (`models.inference.ai.azure.com`), l'API pubblica ufficiale di GitHub per gli LLM. Funziona con token OAuth (`gh auth token`) o con un PAT classico.
-
-Modifica `research_pipeline.py` → `CONFIG["pubmed_email"]` con la tua email (richiesto da NCBI).
-
-## Utilizzo
+A second stage, the **expansion pipeline**, deepens an existing synthesis:
+it parses the document's citations, resolves each paper on Semantic Scholar,
+walks the **citation graph** to find related work the first pass missed, and
+rewrites each section with the enriched evidence base.
 
 ```bash
-# Da CLI con argomento diretto
-python research_pipeline.py "l'impatto dei modelli linguistici sull'apprendimento umano"
+python expansion_pipeline.py runs/<timestamp>/synthesis.md
+```
 
-# Interattivo (digita il pensiero, INVIO due volte per confermare)
+## Quick start
+
+```bash
+git clone https://github.com/Kepler9870u0987/researcher.git
+cd researcher
+pip install -r requirements.txt
+
+# Authentication — uses the GitHub Models API (free with a GitHub account)
+gh auth login
+export GITHUB_TOKEN=$(gh auth token)          # bash/zsh
+# $env:GITHUB_TOKEN = (gh auth token)         # PowerShell
+```
+
+Set your email in `research_pipeline.py` → `CONFIG["pubmed_email"]`
+(required by NCBI's usage policy), then:
+
+```bash
+# Direct argument
+python research_pipeline.py "the impact of language models on human learning"
+
+# Or interactive (type your thought, press ENTER twice)
 python research_pipeline.py
 ```
 
+> **Note:** the LLM calls go through [GitHub Models](https://docs.github.com/en/github-models)
+> (`models.inference.ai.azure.com`), GitHub's official public LLM endpoint. It works
+> with an OAuth token (`gh auth token`) or a classic PAT — no OpenAI/Anthropic key needed.
+
 ## Output
 
-Ogni run crea una cartella in `./runs/<timestamp>/`:
+Every run creates a self-contained folder under `./runs/<timestamp>/`:
 
-```
-runs/
-└── 20240503_143022/
-    ├── synthesis.md      ← documento finale con citazioni
-    ├── papers_all.json   ← tutti i paper recuperati e scored
-    └── trace.jsonl       ← traccia completa della run (input, config, decomposed)
-```
+| File | Contents |
+|---|---|
+| `synthesis.md` | Final document, structured by sub-question, with inline citations |
+| `papers_all.json` | Every paper retrieved, with normalized metadata and final score |
+| `trace.jsonl` | Complete run trace: input, config, decomposition, queries, decisions |
 
-## Pipeline
+## Why deterministic?
 
-```
-[Input utente]
-      │
-      ▼
-[1. Decomposizione]  ← gpt-4o (GitHub Copilot), temperature=0
-    └─ macro_topic
-    └─ sotto-domande (4-6)
-    └─ query per sorgente
-      │
-      ▼ (parallelo)
-[2. Retrieval]
-    ├─ Arxiv API
-    ├─ PubMed / Entrez
-    ├─ Semantic Scholar API
-    └─ OpenAlex API
-      │
-      ▼
-[3. Deduplicazione + Scoring]
-    ├─ citation count  (40%)
-    ├─ recency         (20%)
-    └─ semantic sim    (40%)  ← embedding all-MiniLM-L6-v2
-      │
-      ▼
-[4. Sintesi]  ← gpt-4o (GitHub Copilot), temperature=0
-    └─ documento Markdown con citazioni verificabili
-      │
-      ▼
-[5. Salvataggio run]  ← JSONL tracciato + Markdown
-```
+Most LLM research tools give you a different answer every time you ask.
+`researcher` is built so that **a run is an artifact, not a conversation**:
 
-## Determinismo
+- `temperature=0` on every LLM call
+- Fixed local embedding model (`all-MiniLM-L6-v2`) — similarity scores never drift
+- SQLite cache (`cache.db`) for all external API calls
+- Search queries derive deterministically from the decomposition step
+- `trace.jsonl` makes every run fully auditable and replayable
 
-- `temperature=0` su tutti i call LLM
-- Modello embedding fisso (`all-MiniLM-L6-v2`)
-- Cache SQLite (`cache.db`) per le chiamate API
-- Seed implicito nelle query (derivano deterministicamente dalla decomposizione)
-- Ogni run è completamente riproducibile dai file in `trace.jsonl`
+This matters when the output feeds into something that must be defended:
+a literature review, a due-diligence document, a grant application.
 
-## Sorgenti accreditate
+## Accredited sources
 
-| Sorgente | Tipo | API |
+| Source | Domain | API |
 |---|---|---|
-| Arxiv | Preprint CS/Fisica/Math | Ufficiale, gratuita |
-| PubMed | Biomedico | NCBI Entrez, gratuita |
-| Semantic Scholar | Multi-dominio + citation graph | REST, gratuita |
-| OpenAlex | Open access aggregator (250M+ works) | REST, gratuita |
+| [arXiv](https://arxiv.org) | CS / Physics / Math preprints | Official, free |
+| [PubMed](https://pubmed.ncbi.nlm.nih.gov) | Biomedical | NCBI Entrez, free |
+| [Semantic Scholar](https://www.semanticscholar.org) | Multi-domain + citation graph | REST, free |
+| [OpenAlex](https://openalex.org) | Open-access aggregator (250M+ works) | REST, free |
 
-## Configurazione avanzata
+## Configuration
 
-Modifica il dizionario `CONFIG` in cima allo script:
+Everything lives in the `CONFIG` dict at the top of `research_pipeline.py`:
 
 ```python
 CONFIG = {
-    # Modelli disponibili via GitHub Copilot:
-    # gpt-4o, gpt-4o-mini, o1, o3-mini, claude-3.5-sonnet, claude-3-haiku, ...
-    "model": "gpt-4o",
-    "max_results_per_source": 8,   # paper per query per sorgente
-    "min_total_papers": 10,         # soglia prima di sintetizzare
-    "max_retry_cycles": 2,          # retry se risultati insufficienti
-    "weight_citations": 0.4,        # peso score finale
+    "model": "gpt-4o",              # any GitHub Models id: gpt-4o, o3-mini, claude-3.5-sonnet, ...
+    "max_results_per_source": 8,    # papers per query per source
+    "min_total_papers": 10,         # threshold before synthesis starts
+    "max_retry_cycles": 2,          # broaden queries if results are thin
+    "weight_citations": 0.4,        # scoring weights
     "weight_recency": 0.2,
     "weight_semantic": 0.4,
-    "min_year": 2015,               # filtra paper troppo vecchi
+    "min_year": 2015,               # drop stale literature
 }
 ```
+
+## Roadmap
+
+- [ ] PDF full-text retrieval for open-access papers (beyond abstracts)
+- [ ] Contradiction detection: flag sections where retrieved papers disagree
+- [ ] Export to LaTeX / DOCX with formatted bibliography (BibTeX)
+- [ ] Web UI on top of the run folders (each run is already a self-contained artifact)
+
+## License
+
+All rights reserved. Contact me if you'd like to build on this.
