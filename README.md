@@ -50,10 +50,23 @@ rewrites each section with the enriched evidence base.
 python expansion_pipeline.py runs/<timestamp>/synthesis.md
 ```
 
+### Companion tool: `web2pdf`
+
+Not everything worth citing lives in a paper. `web2pdf` is a polite crawler
+(Playwright-rendered, robots.txt-aware, rate-limited) that archives
+documentation sites and grey literature as PDFs — configurable depth,
+allow/deny patterns, navigation-chrome stripping, 404 detection, optional
+single-PDF merge — with the same run-folder + trace discipline as the
+research pipeline.
+
+```bash
+python -m web2pdf crawl https://example.com/docs --depth 2 --out runs_pdf
+```
+
 ## Quick start
 
 ```bash
-git clone https://github.com/Kepler9870u0987/researcher.git
+git clone https://github.com/manuel-albanesee/researcher.git
 cd researcher
 pip install -r requirements.txt
 
