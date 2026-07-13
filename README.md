@@ -3,7 +3,7 @@
 > **Turn a raw idea into a formal, citation-backed research synthesis — deterministically.**
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![LLM](https://img.shields.io/badge/LLM-GitHub%20Models%20API-181717?logo=github&logoColor=white)](https://docs.github.com/en/github-models)
+[![LLM](https://img.shields.io/badge/LLM-BYOK%3A%20OpenAI%20·%20Anthropic%20·%20GitHub%20Models%20·%20Ollama-181717)](#bring-your-own-key)
 [![Sources](https://img.shields.io/badge/sources-arXiv%20·%20PubMed%20·%20Semantic%20Scholar%20·%20OpenAlex-4c8cbf)](#accredited-sources)
 [![Reproducible](https://img.shields.io/badge/runs-fully%20reproducible-2ea44f)](#why-deterministic)
 
@@ -68,30 +68,53 @@ python -m web2pdf crawl https://example.com/docs --depth 2 --out runs_pdf
 ```bash
 git clone https://github.com/manuel-albanesee/researcher.git
 cd researcher
-pip install -r requirements.txt
-
-# Authentication — uses the GitHub Models API (free with a GitHub account)
-gh auth login
-export GITHUB_TOKEN=$(gh auth token)          # bash/zsh
-# $env:GITHUB_TOKEN = (gh auth token)         # PowerShell
+pip install -e .
 
 # PubMed/NCBI requires a contact email for its Entrez API — bring your own
 export PUBMED_EMAIL="you@example.com"          # bash/zsh
 # $env:PUBMED_EMAIL = "you@example.com"        # PowerShell
 ```
 
+### Bring your own key
+
+`researcher` never bundles or defaults to anyone's API key — you always
+bring your own, for whichever provider you prefer:
+
 ```bash
-# Direct argument
-python research_pipeline.py "the impact of language models on human learning"
+# GitHub Models (free tier, OAuth token via the gh CLI)
+gh auth login && export GITHUB_TOKEN=$(gh auth token)
+researcher run "the impact of language models on human learning"
 
+# OpenAI
+export OPENAI_API_KEY="sk-..."
+researcher run --model openai://gpt-4o "your research question"
 
-# Or interactive (type your thought, press ENTER twice)
-python research_pipeline.py
+# Anthropic
+export ANTHROPIC_API_KEY="sk-ant-..."
+researcher run --model anthropic://claude-sonnet-5 "your research question"
+
+# Local, no key needed
+researcher run --model ollama://llama3 "your research question"
 ```
 
-> **Note:** the LLM calls go through [GitHub Models](https://docs.github.com/en/github-models)
-> (`models.inference.ai.azure.com`), GitHub's official public LLM endpoint. It works
-> with an OAuth token (`gh auth token`) or a classic PAT — no OpenAI/Anthropic key needed.
+`researcher config init` saves your preferred model/language/PubMed email to
+`~/.config/researcher/config.toml` so you don't need to pass flags every
+time — it never asks for or stores an API key, only ever env vars or an
+explicit `--api-key` per run. Check a key works with:
+
+```bash
+researcher config test-key --model openai://gpt-4o
+```
+
+Or interactively (type your thought, press ENTER twice):
+
+```bash
+researcher run
+```
+
+> Legacy entry points `python research_pipeline.py "..."` and
+> `python expansion_pipeline.py runs/<ts>/synthesis.md` still work — they
+> delegate to the same CLI under the hood.
 
 ## Output
 
@@ -128,19 +151,31 @@ a literature review, a due-diligence document, a grant application.
 
 ## Configuration
 
-Everything lives in the `CONFIG` dict at the top of `research_pipeline.py`:
+Precedence: **CLI flags > environment variables > `~/.config/researcher/config.toml` > defaults.**
+No source-editing required. Run `researcher config init` for a short wizard,
+or write the file yourself:
 
-```python
-CONFIG = {
-    "model": "gpt-4o",              # any GitHub Models id: gpt-4o, o3-mini, claude-3.5-sonnet, ...
-    "max_results_per_source": 8,    # papers per query per source
-    "min_total_papers": 10,         # threshold before synthesis starts
-    "max_retry_cycles": 2,          # broaden queries if results are thin
-    "weight_citations": 0.4,        # scoring weights
-    "weight_recency": 0.2,
-    "weight_semantic": 0.4,
-    "min_year": 2015,               # drop stale literature
-}
+```toml
+model = "openai://gpt-4o"
+lang = "en"
+pubmed_email = "you@example.com"
+```
+
+Every `RunConfig` field (scoring weights, retrieval thresholds, synthesis
+mode, token budgets, ...) can be set the same way — see
+`researcher/config.py` for the full list and each field's env var. The most
+common ones also have a CLI flag directly, e.g.:
+
+```bash
+researcher run --model anthropic://claude-sonnet-5 --lang it --no-citation-graph "your topic"
+```
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest                                            # unit tests (offline, no API calls)
+ruff check researcher tests                       # lint
 ```
 
 ## Roadmap

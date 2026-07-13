@@ -1,5 +1,5 @@
-# research_pipeline — dipendenze Python
-# Installa con: pip install -r requirements.txt
+# Superseded by pyproject.toml — prefer `pip install -e .` (or `.[dev]` for tests).
+# Kept only for anyone still following the old `pip install -r requirements.txt` instructions.
 
 openai>=1.30.0
 arxiv>=2.1.0
@@ -8,3 +8,4 @@ requests>=2.31.0
 pyalex>=0.13
 sentence-transformers>=2.7.0
 tenacity>=8.3.0
+rich>=13.7.0
