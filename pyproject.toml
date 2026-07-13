@@ -28,6 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 anthropic = ["anthropic>=0.34.0"]
+export = ["python-docx>=1.1.0"]
 web2pdf = [
     "playwright>=1.43.0",
     "beautifulsoup4>=4.12.0",
@@ -58,6 +59,7 @@ select = ["E", "F", "I"]
 # LLM prompt strings are prose, not code — wrapping them at 110 cols would
 # just fragment sentences for no readability gain.
 "researcher/synthesis.py" = ["E501"]
+"researcher/verification.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

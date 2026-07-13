@@ -20,7 +20,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -382,7 +382,7 @@ def save_expansion_run(
     with trace_path.open("w", encoding="utf-8") as f:
         f.write(json.dumps({
             "type": "run_metadata",
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "model": config.model,
             "llm_stats": llm_stats.to_dict(),
         }, ensure_ascii=False) + "\n")

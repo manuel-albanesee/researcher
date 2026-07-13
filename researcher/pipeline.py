@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -22,6 +22,7 @@ from researcher.sources import (
     fetch_ss_citation_graph,
 )
 from researcher.synthesis import decompose_thought, rewrite_queries, synthesize, synthesize_hierarchical
+from researcher.verification import inject_verification_badges, verification_summary_md, verify_claims
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +110,7 @@ def save_run(
     llm_stats: LLMStats,
     outline: Optional[dict] = None,
     citation_report: Optional[list] = None,
+    claim_report: Optional[list] = None,
 ) -> Path:
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = Path(config.output_dir) / run_id
@@ -116,7 +118,7 @@ def save_run(
 
     trace = {
         "run_id": run_id,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "config": config.redacted(),
         "input": thought,
         "decomposed": decomposed,
@@ -124,6 +126,7 @@ def save_run(
         "top_papers": papers[:20],
         "llm_stats": llm_stats.to_dict(),
         "citation_report": citation_report or [],
+        "claim_report": claim_report or [],
     }
     with open(run_dir / "trace.jsonl", "w", encoding="utf-8") as f:
         f.write(json.dumps(trace, ensure_ascii=False) + "\n")
@@ -149,6 +152,8 @@ def save_run(
             bad = [r for r in citation_report if r["status"] not in ("verified", "ok")]
             if bad:
                 f.write(citation_validation_md(citation_report))
+        if claim_report:
+            f.write(verification_summary_md(claim_report))
 
     log.info(f"  Run salvata in: {run_dir}")
     return md_path
@@ -271,10 +276,21 @@ def run_pipeline(
             log.info("STEP 4b — Validazione citazioni...")
             citation_report = validate_citations(synthesis_text, cache, config.semantic_scholar_api_key)
 
+        claim_report: Optional[list] = None
+        if config.enable_claim_verification:
+            on_progress("verify_claims", {})
+            log.info("STEP 4c — Verifica claim <-> citazione...")
+            claim_report = verify_claims(
+                synthesis_text, client, cache, lang=config.lang,
+                semantic_scholar_api_key=config.semantic_scholar_api_key,
+                max_tokens=config.claim_verification_max_tokens,
+            )
+            synthesis_text = inject_verification_badges(synthesis_text, claim_report)
+
         on_progress("save", {})
         output_path = save_run(
             thought, decomposed, scored_papers, synthesis_text, config, stats,
-            outline=outline, citation_report=citation_report,
+            outline=outline, citation_report=citation_report, claim_report=claim_report,
         )
     finally:
         cache.close()

@@ -140,6 +140,30 @@ Most LLM research tools give you a different answer every time you ask.
 This matters when the output feeds into something that must be defended:
 a literature review, a due-diligence document, a grant application.
 
+## Claim verification
+
+Every citation validator out there (including this project's own
+`enable_citation_validation`) checks that a URL *resolves* — not that the
+paper actually *says* what the text attributes to it. `--verify-claims`
+closes that gap: for every paragraph with a citation, it asks the model to
+judge whether the cited paper's abstract actually supports the claim, and
+tags each one `[OK]` / `[~]` (partial) / `[!]` (unsupported) inline, plus a
+summary report at the end of the document.
+
+```bash
+researcher run --verify-claims "your research question"
+```
+
+This costs one extra LLM call per (paragraph, citation) pair — on your own
+key, hence opt-in rather than default-on.
+
+## Export
+
+```bash
+researcher export runs/<timestamp>/ --bibtex          # references.bib
+researcher export runs/<timestamp>/ --docx            # synthesis.docx (needs: pip install researcher[export])
+```
+
 ## Accredited sources
 
 | Source | Domain | API |
@@ -180,9 +204,12 @@ ruff check researcher tests                       # lint
 
 ## Roadmap
 
+- [x] Claim<->citation verification (`--verify-claims`)
+- [x] Export with formatted bibliography (BibTeX, DOCX)
 - [ ] PDF full-text retrieval for open-access papers (beyond abstracts)
 - [ ] Contradiction detection: flag sections where retrieved papers disagree
-- [ ] Export to LaTeX / DOCX with formatted bibliography (BibTeX)
+- [ ] `web2pdf` crawls as a fifth, non-academic source ("grey literature")
+- [ ] Export to LaTeX / PDF
 - [ ] Web UI on top of the run folders (each run is already a self-contained artifact)
 
 ## License

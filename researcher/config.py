@@ -110,6 +110,10 @@ class RunConfig:
     enable_query_rewrite: bool = True
     min_papers_per_subtopic: int = 3
     enable_citation_validation: bool = True
+    # Claim<->citation verification (see researcher.verification): one extra
+    # LLM call per (paragraph, citation) pair, so opt-in rather than default-on.
+    enable_claim_verification: bool = False
+    claim_verification_max_tokens: int = 150
 
     def redacted(self) -> dict:
         """Safe-to-persist copy: masks any field whose name looks like a secret."""

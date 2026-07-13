@@ -15,6 +15,7 @@ from rich.table import Table
 from researcher import __version__
 from researcher.config import RunConfig, init_config_interactive, load_config, require_api_key
 from researcher.expansion import ExpansionConfig, run_expansion_pipeline
+from researcher.export import to_bibtex, to_docx
 from researcher.llm import test_key
 from researcher.pipeline import list_runs, run_pipeline
 
@@ -39,6 +40,7 @@ _STEP_LABELS = {
     "score": "Scoring e selezione (MMR)",
     "synthesize": "Sintesi del documento",
     "validate": "Validazione citazioni",
+    "verify_claims": "Verifica claim <-> citazione",
     "save": "Salvataggio",
     "done": "Completato",
 }
@@ -68,6 +70,8 @@ def _estimate_calls_note(config: RunConfig) -> str:
             calls += n_subtopics_guess
     else:
         calls += 1
+    if config.enable_claim_verification:
+        calls += 3 * n_subtopics_guess  # ~1 call per (paragraph, citation) pair, roughly
     return (
         f"Stima approssimativa: ~{calls} chiamate al modello '{config.model}' "
         f"(più eventuali retry/query-rewrite). La spesa è a tuo carico, sulla tua chiave."
@@ -99,6 +103,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         overrides["enable_citation_validation"] = False
     if args.no_query_rewrite:
         overrides["enable_query_rewrite"] = False
+    if args.verify_claims:
+        overrides["enable_claim_verification"] = True
 
     config = load_config(overrides)
 
@@ -161,6 +167,46 @@ def cmd_expand(args: argparse.Namespace) -> int:
         return 1
     console.print(f"\n[green]✓[/green] Sintesi espansa generata: {output_path}")
     console.print(f"  Aprila con: code {output_path}")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    synthesis_path = Path(args.run)
+    if synthesis_path.is_dir():
+        synthesis_path = synthesis_path / "synthesis.md"
+    if not synthesis_path.exists():
+        console.print(f"[red]Errore:[/red] file non trovato: {synthesis_path}")
+        return 1
+
+    if not args.bibtex and not args.docx:
+        console.print("Specifica almeno un formato: --bibtex e/o --docx")
+        return 1
+
+    run_dir = synthesis_path.parent
+    synthesis_text = synthesis_path.read_text(encoding="utf-8")
+
+    papers: list[dict] = []
+    papers_path = run_dir / "papers_all.json"
+    if papers_path.exists():
+        import json
+        papers = json.loads(papers_path.read_text(encoding="utf-8"))
+
+    if args.bibtex:
+        bib_content = to_bibtex(synthesis_text, papers)
+        bib_path = run_dir / "references.bib"
+        bib_path.write_text(bib_content, encoding="utf-8")
+        console.print(f"[green]OK[/green] BibTeX: {bib_path}")
+
+    if args.docx:
+        title = synthesis_text.split("\n", 1)[0].lstrip("# ").strip()
+        docx_path = run_dir / "synthesis.docx"
+        try:
+            to_docx(synthesis_text, docx_path, title=title)
+        except ImportError:
+            console.print('[red]Errore:[/red] python-docx non installato. Esegui: pip install "researcher[export]"')
+            return 1
+        console.print(f"[green]OK[/green] DOCX: {docx_path}")
+
     return 0
 
 
@@ -238,6 +284,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--no-mmr", action="store_true")
     p_run.add_argument("--no-validate", action="store_true")
     p_run.add_argument("--no-query-rewrite", action="store_true")
+    p_run.add_argument(
+        "--verify-claims", action="store_true",
+        help="Verifica che ogni claim citato sia supportato dall'abstract (1 chiamata LLM in piu' per citazione).",
+    )
     p_run.add_argument("-y", "--yes", action="store_true", help="Salta la conferma pre-run.")
     p_run.set_defaults(func=cmd_run)
 
@@ -255,6 +305,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_expand.add_argument("--lang", choices=["it", "en"], default=None)
     p_expand.add_argument("--pubmed-email", default=None)
     p_expand.set_defaults(func=cmd_expand)
+
+    p_export = sub.add_parser("export", help="Esporta una synthesis.md in BibTeX e/o DOCX.")
+    p_export.add_argument("run", help="Path a runs/<timestamp>/ oppure direttamente a synthesis.md")
+    p_export.add_argument("--bibtex", action="store_true", help="Genera references.bib")
+    p_export.add_argument("--docx", action="store_true", help="Genera synthesis.docx (richiede researcher[export])")
+    p_export.set_defaults(func=cmd_export)
 
     p_list = sub.add_parser("list", help="Elenca le run esistenti con statistiche.")
     p_list.add_argument("--output-dir", default=None)

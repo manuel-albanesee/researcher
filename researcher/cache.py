@@ -14,7 +14,7 @@ import hashlib
 import json
 import sqlite3
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -47,7 +47,7 @@ class Cache:
         """Reads from cache. If ttl_days is set and > 0, entries older than that expire."""
         conn = self._connection()
         if ttl_days and ttl_days > 0:
-            cutoff = (datetime.utcnow() - timedelta(days=ttl_days)).isoformat()
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
             row = conn.execute(
                 "SELECT value FROM api_cache WHERE key=? AND created_at > ?", (key, cutoff)
             ).fetchone()
@@ -59,7 +59,7 @@ class Cache:
         conn = self._connection()
         conn.execute(
             "INSERT OR REPLACE INTO api_cache (key, value, created_at) VALUES (?,?,?)",
-            (key, value, datetime.utcnow().isoformat()),
+            (key, value, datetime.now(timezone.utc).isoformat()),
         )
         conn.commit()
 
