@@ -62,8 +62,11 @@ CONFIG = {
     "weight_semantic": 0.4,
     "min_year": 2015,               # filtra paper troppo vecchi (0 = disabilitato)
 
-    # PubMed — inserisci la tua email (obbligatorio per le API NCBI)
-    "pubmed_email": "itg.ekin@gmail.com",
+    # PubMed — email di contatto richiesta dalla policy NCBI Entrez.
+    # Imposta la variabile d'ambiente PUBMED_EMAIL (validata in run_pipeline()).
+    "pubmed_email": os.environ.get("PUBMED_EMAIL", ""),
+    # NCBI API key opzionale: alza il rate limit Entrez da 3 a 10 req/s.
+    "ncbi_api_key": os.environ.get("NCBI_API_KEY", ""),
 
     # Embedding model (fisso = deterministico)
     "embedding_model": "all-MiniLM-L6-v2",
@@ -120,7 +123,9 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 Path(CONFIG["output_dir"]).mkdir(parents=True, exist_ok=True)
-Entrez.email = CONFIG["pubmed_email"]
+Entrez.email = CONFIG["pubmed_email"]  # validato in run_pipeline() prima dell'uso
+if CONFIG.get("ncbi_api_key"):
+    Entrez.api_key = CONFIG["ncbi_api_key"]
 
 # Caricato una sola volta a livello di modulo (singleton) — evita reload ad ogni run
 log.info(f"Caricamento embedding model '{CONFIG['embedding_model']}'...")
@@ -1297,6 +1302,25 @@ def citation_validation_md(results: list[dict]) -> str:
 # STEP 5 — SALVATAGGIO RUN
 # ─────────────────────────────────────────────
 
+_SENSITIVE_CONFIG_MARKERS = ("key", "email", "token", "secret")
+
+
+def _redact_config(config: dict) -> dict:
+    """
+    Copia di CONFIG sicura da persistere: maschera qualunque valore stringa
+    la cui chiave contenga 'key', 'email', 'token' o 'secret' (API key,
+    indirizzi email di contatto, ecc.). trace.jsonl viene condiviso/committato
+    insieme alle run, quindi non deve mai contenere credenziali in chiaro.
+    """
+    redacted = {}
+    for k, v in config.items():
+        if isinstance(v, str) and v and any(m in k.lower() for m in _SENSITIVE_CONFIG_MARKERS):
+            redacted[k] = f"***REDACTED({len(v)} chars)***"
+        else:
+            redacted[k] = v
+    return redacted
+
+
 def save_run(thought: str, decomposed: dict, papers: list[Paper], synthesis: str,
              outline: Optional[dict] = None, citation_report: Optional[list] = None) -> Path:
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1307,7 +1331,7 @@ def save_run(thought: str, decomposed: dict, papers: list[Paper], synthesis: str
     trace = {
         "run_id": run_id,
         "timestamp": datetime.utcnow().isoformat(),
-        "config": CONFIG,
+        "config": _redact_config(CONFIG),
         "input": thought,
         "decomposed": decomposed,
         "papers_count": len(papers),
@@ -1373,70 +1397,88 @@ def run_pipeline(thought: str) -> Path:
             "Ottieni il token con: gh auth token\n"
             "Poi esegui: $env:GITHUB_TOKEN = (gh auth token)"
         )
+    if not CONFIG["pubmed_email"]:
+        raise SystemExit(
+            "Errore: variabile PUBMED_EMAIL non impostata.\n"
+            "NCBI (PubMed/Entrez) richiede un'email di contatto per le sue API pubbliche.\n"
+            "Impostala con:\n"
+            '  export PUBMED_EMAIL="tuo@email.com"       # bash/zsh\n'
+            '  $env:PUBMED_EMAIL = "tuo@email.com"        # PowerShell'
+        )
     client = OpenAI(
         base_url="https://models.inference.ai.azure.com",
         api_key=token,
     )
 
-    # Step 1: decomposizione
-    decomposed = decompose_thought(client, thought)
+    # NOTA: il retry loop qui sotto rilassa CONFIG["min_year"] progressivamente.
+    # L'intero resto della pipeline (citation graph incluso) deve vedere lo
+    # stesso valore rilassato, quindi il ripristino del valore originale
+    # avviene in `finally` solo all'uscita di run_pipeline — non a metà —
+    # per non far "trapelare" il rilassamento in run successive nello stesso
+    # processo (rompendo la riproducibilità di run indipendenti).
+    original_min_year = CONFIG["min_year"]
+    try:
+        # Step 1: decomposizione
+        decomposed = decompose_thought(client, thought)
 
-    # Step 2: retrieval con retry se risultati insufficienti
-    all_papers: list[Paper] = []
-    for cycle in range(CONFIG["max_retry_cycles"] + 1):
-        papers = retrieve_all_sources(decomposed, client=client)
-        all_papers.extend(papers)
+        # Step 2: retrieval con retry se risultati insufficienti
+        all_papers: list[Paper] = []
+        for cycle in range(CONFIG["max_retry_cycles"] + 1):
+            papers = retrieve_all_sources(decomposed, client=client)
+            all_papers.extend(papers)
 
-        unique = deduplicate(all_papers)
-        filtered = filter_by_year(unique)
+            unique = deduplicate(all_papers)
+            filtered = filter_by_year(unique)
 
-        if len(filtered) >= CONFIG["min_total_papers"]:
-            all_papers = filtered
-            break
+            if len(filtered) >= CONFIG["min_total_papers"]:
+                all_papers = filtered
+                break
 
-        if cycle < CONFIG["max_retry_cycles"]:
-            log.warning(f"  Solo {len(filtered)} paper trovati, ciclo {cycle+1} — allargo le query...")
-            CONFIG["min_year"] = max(0, CONFIG["min_year"] - 5)
-    else:
-        all_papers = deduplicate(all_papers)
-        log.warning(f"  Risultati finali dopo retry: {len(all_papers)} paper")
+            if cycle < CONFIG["max_retry_cycles"]:
+                log.warning(f"  Solo {len(filtered)} paper trovati, ciclo {cycle+1} — allargo le query...")
+                CONFIG["min_year"] = max(0, CONFIG["min_year"] - 5)
+        else:
+            all_papers = deduplicate(all_papers)
+            log.warning(f"  Risultati finali dopo retry: {len(all_papers)} paper")
 
-    # Step 2b: Citation graph expansion (recupera referenze dei paper top)
-    if CONFIG.get("enable_citation_graph", False) and all_papers:
-        log.info("STEP 2b — Citation graph expansion...")
-        # Prima uno scoring veloce per identificare i paper più importanti
-        temp_scored = score_papers(list(all_papers), decomposed["macro_topic"])
-        graph_papers = fetch_ss_citation_graph(temp_scored, subtopic_id="citation_graph")
-        if graph_papers:
-            combined = deduplicate(all_papers + graph_papers)
-            combined = filter_by_year(combined)
-            log.info(f"  Pool dopo citation graph: {len(combined)} paper (+{len(combined)-len(all_papers)})")
-            all_papers = combined
+        # Step 2b: Citation graph expansion (recupera referenze dei paper top)
+        if CONFIG.get("enable_citation_graph", False) and all_papers:
+            log.info("STEP 2b — Citation graph expansion...")
+            # Prima uno scoring veloce per identificare i paper più importanti
+            temp_scored = score_papers(list(all_papers), decomposed["macro_topic"])
+            graph_papers = fetch_ss_citation_graph(temp_scored, subtopic_id="citation_graph")
+            if graph_papers:
+                combined = deduplicate(all_papers + graph_papers)
+                combined = filter_by_year(combined)
+                log.info(f"  Pool dopo citation graph: {len(combined)} paper (+{len(combined)-len(all_papers)})")
+                all_papers = combined
 
-    # Step 3: scoring + MMR
-    scored_papers = score_papers(all_papers, decomposed["macro_topic"])
-    if CONFIG.get("enable_mmr", False) and len(scored_papers) > CONFIG.get("mmr_top_k", 25):
-        top_k = CONFIG["mmr_top_k"]
-        lambda_mmr = CONFIG.get("mmr_lambda", 0.6)
-        log.info(f"  MMR: selezione {top_k} paper diversificati (λ={lambda_mmr})...")
-        scored_papers = mmr_select(scored_papers, k=top_k, lambda_mmr=lambda_mmr)
+        # Step 3: scoring + MMR
+        scored_papers = score_papers(all_papers, decomposed["macro_topic"])
+        if CONFIG.get("enable_mmr", False) and len(scored_papers) > CONFIG.get("mmr_top_k", 25):
+            top_k = CONFIG["mmr_top_k"]
+            lambda_mmr = CONFIG.get("mmr_lambda", 0.6)
+            log.info(f"  MMR: selezione {top_k} paper diversificati (λ={lambda_mmr})...")
+            scored_papers = mmr_select(scored_papers, k=top_k, lambda_mmr=lambda_mmr)
 
-    # Step 4: sintesi
-    outline: Optional[dict] = None
-    if CONFIG.get("hierarchical_synthesis", False):
-        outline, synthesis = synthesize_hierarchical(client, decomposed, scored_papers)
-    else:
-        synthesis = synthesize(client, decomposed, scored_papers)
+        # Step 4: sintesi
+        outline: Optional[dict] = None
+        if CONFIG.get("hierarchical_synthesis", False):
+            outline, synthesis = synthesize_hierarchical(client, decomposed, scored_papers)
+        else:
+            synthesis = synthesize(client, decomposed, scored_papers)
 
-    # Step 4b: validazione citazioni
-    citation_report: Optional[list] = None
-    if CONFIG.get("enable_citation_validation", False):
-        log.info("STEP 4b — Validazione citazioni...")
-        citation_report = validate_citations(synthesis)
+        # Step 4b: validazione citazioni
+        citation_report: Optional[list] = None
+        if CONFIG.get("enable_citation_validation", False):
+            log.info("STEP 4b — Validazione citazioni...")
+            citation_report = validate_citations(synthesis)
 
-    # Step 5: salvataggio
-    output_path = save_run(thought, decomposed, scored_papers, synthesis,
-                           outline=outline, citation_report=citation_report)
+        # Step 5: salvataggio
+        output_path = save_run(thought, decomposed, scored_papers, synthesis,
+                               outline=outline, citation_report=citation_report)
+    finally:
+        CONFIG["min_year"] = original_min_year
 
     log.info("=" * 60)
     log.info(f"PIPELINE COMPLETATA — Output: {output_path}")

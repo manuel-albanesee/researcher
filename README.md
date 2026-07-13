@@ -74,14 +74,16 @@ pip install -r requirements.txt
 gh auth login
 export GITHUB_TOKEN=$(gh auth token)          # bash/zsh
 # $env:GITHUB_TOKEN = (gh auth token)         # PowerShell
-```
 
-Set your email in `research_pipeline.py` → `CONFIG["pubmed_email"]`
-(required by NCBI's usage policy), then:
+# PubMed/NCBI requires a contact email for its Entrez API — bring your own
+export PUBMED_EMAIL="you@example.com"          # bash/zsh
+# $env:PUBMED_EMAIL = "you@example.com"        # PowerShell
+```
 
 ```bash
 # Direct argument
 python research_pipeline.py "the impact of language models on human learning"
+
 
 # Or interactive (type your thought, press ENTER twice)
 python research_pipeline.py
@@ -150,4 +152,6 @@ CONFIG = {
 
 ## License
 
-All rights reserved. Contact me if you'd like to build on this.
+[GNU AGPL v3.0](LICENSE). You're free to use, modify, and self-host this;
+if you run a modified version as a network service, the AGPL requires you
+to make your source available to its users too.

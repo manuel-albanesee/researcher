@@ -380,13 +380,6 @@ def find_related_papers(
     unique = deduplicate(pool)
     unique = filter_by_year(unique)
 
-    # Normalizza title+year come fingerprint aggiuntivo per dedup cross-sezione
-    def _title_year_fp(p: Paper) -> str:
-        title_key = "".join(c.lower() for c in p["title"] if c.isalnum())
-        return f"{title_key}_{p.get('year', '')}"
-
-    already_fps = {_title_year_fp({"title": u, "year": None}) for u in already_cited_urls}  # stub
-
     new_papers = [
         p for p in unique
         if p["url"].lower() not in already_cited_urls
@@ -671,6 +664,14 @@ def run_expansion_pipeline(synthesis_path: Path, top_k: int = 5) -> Path:
             "Errore: variabile GITHUB_TOKEN non impostata.\n"
             "Ottieni il token con: gh auth token\n"
             "Poi esegui: $env:GITHUB_TOKEN = (gh auth token)"
+        )
+    if not CONFIG["pubmed_email"]:
+        raise SystemExit(
+            "Errore: variabile PUBMED_EMAIL non impostata.\n"
+            "NCBI (PubMed/Entrez) richiede un'email di contatto per le sue API pubbliche.\n"
+            "Impostala con:\n"
+            '  export PUBMED_EMAIL="tuo@email.com"       # bash/zsh\n'
+            '  $env:PUBMED_EMAIL = "tuo@email.com"        # PowerShell'
         )
     client = OpenAI(
         base_url="https://models.inference.ai.azure.com",
