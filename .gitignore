@@ -2,6 +2,15 @@
 runs_pdf/
 runs/
 
+# Cache / local data (may contain API responses tied to a user's key)
+cache.db
+*.db
+*.db-journal
+
+# Secrets / local config
+.env
+*.local.toml
+
 # Python
 __pycache__/
 *.py[cod]
@@ -9,6 +18,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
 
 # IDE
 .vscode/

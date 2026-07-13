@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "researcher"
+version = "0.2.0"
+description = "Deterministic, citation-backed research synthesis pipeline (BYOK)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Manuel Albanese" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
+]
+dependencies = [
+    "openai>=1.30.0",
+    "arxiv>=2.1.0",
+    "biopython>=1.83",
+    "requests>=2.31.0",
+    "pyalex>=0.13",
+    "sentence-transformers>=2.7.0",
+    "tenacity>=8.3.0",
+    "rich>=13.7.0",
+    "tomli>=2.0.1; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.34.0"]
+export = ["python-docx>=1.1.0"]
+web2pdf = [
+    "playwright>=1.43.0",
+    "beautifulsoup4>=4.12.0",
+    "pydantic>=2.5.0",
+    "tldextract>=5.1.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-mock>=3.14.0",
+    "responses>=0.25.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+researcher = "researcher.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["researcher"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# LLM prompt strings are prose, not code — wrapping them at 110 cols would
+# just fragment sentences for no readability gain.
+"researcher/synthesis.py" = ["E501"]
+"researcher/verification.py" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
