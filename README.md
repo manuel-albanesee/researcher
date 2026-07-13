@@ -116,6 +116,95 @@ researcher run
 > `python expansion_pipeline.py runs/<ts>/synthesis.md` still work — they
 > delegate to the same CLI under the hood.
 
+## Tutorial: your first research run
+
+A complete walkthrough, from zero to a citation-backed Markdown synthesis, in about 5 minutes.
+
+### 1. Install
+
+```bash
+git clone https://github.com/manuel-albanese/researcher.git
+cd researcher
+pip install -e .
+```
+
+### 2. Give PubMed a contact email
+
+NCBI's Entrez API (used for PubMed) requires an email address to identify who's calling it:
+
+```bash
+export PUBMED_EMAIL="you@example.com"          # bash/zsh
+$env:PUBMED_EMAIL = "you@example.com"          # PowerShell
+```
+
+### 3. Pick a model — no paid key needed to start
+
+The fastest way to try `researcher` without paying for an API key is GitHub Models, free with a GitHub account:
+
+```bash
+gh auth login && export GITHUB_TOKEN=$(gh auth token)
+```
+
+Any other BYOK provider works the same way — see [Bring your own key](#bring-your-own-key) above.
+
+### 4. Run your first synthesis
+
+```bash
+researcher run "the impact of language models on human learning"
+```
+
+This will:
+1. Decompose your question into 4–6 sub-questions and per-source search queries (LLM call, `temperature=0`)
+2. Query arXiv, PubMed, Semantic Scholar and OpenAlex in parallel
+3. Deduplicate and score every paper retrieved
+4. Synthesize a Markdown document with inline citations
+
+Expect a couple of minutes — most of the time goes to waiting on the four scholarly APIs, not the LLM.
+
+### 5. Read the result
+
+Everything lands in a timestamped folder:
+
+```
+runs/2026-07-13_142301/
+├── synthesis.md       ← your answer, structured by sub-question, every claim cited
+├── papers_all.json    ← every paper retrieved, normalized + scored
+└── trace.jsonl        ← full decision trail: decomposition, queries, scoring
+```
+
+Open `synthesis.md` first — that's the deliverable.
+
+### 6. (Optional) Check the citations actually say what's claimed
+
+```bash
+researcher run --verify-claims "the impact of language models on human learning"
+```
+
+Each cited paragraph gets tagged `[OK]` / `[~]` (partial) / `[!]` (unsupported), plus a summary at the end — at the cost of one extra LLM call per citation.
+
+### 7. (Optional) Export for a document you need to hand off
+
+```bash
+researcher export runs/<timestamp>/ --bibtex     # references.bib
+researcher export runs/<timestamp>/ --docx       # synthesis.docx
+```
+
+### 8. (Optional) Go deeper on a topic
+
+If a synthesis undersells a subtopic, the expansion pipeline walks the citation graph from the papers you already have to pull in related work, then rewrites the affected sections:
+
+```bash
+python expansion_pipeline.py runs/<timestamp>/synthesis.md
+```
+
+### 9. Stop retyping flags
+
+```bash
+researcher config init
+```
+
+Saves your model/language/PubMed email to `~/.config/researcher/config.toml` — it never stores an API key, only ever env vars or an explicit `--api-key` per run.
+
 ## Output
 
 Every run creates a self-contained folder under `./runs/<timestamp>/`:
