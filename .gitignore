@@ -13,3 +13,6 @@ venv/
 # IDE
 .vscode/
 .idea/
+
+# Internal business planning — not for the public repo
+PIANO_PRODOTTO_SAAS.md
