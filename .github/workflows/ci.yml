@@ -21,7 +21,7 @@ jobs:
           cache: pip
 
       - name: Install package with dev dependencies
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,anthropic]"
 
       - name: Lint (ruff)
         run: ruff check researcher tests research_pipeline.py expansion_pipeline.py
