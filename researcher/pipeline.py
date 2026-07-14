@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +14,7 @@ from researcher.citations import citation_validation_md, validate_citations
 from researcher.config import RunConfig, require_api_key, require_pubmed_email
 from researcher.llm import LLMClient, LLMStats
 from researcher.models import Paper
+from researcher.ratelimit import tune_pubmed, tune_semantic_scholar
 from researcher.scoring import deduplicate, filter_by_year, mmr_select, score_papers
 from researcher.sources import (
     fetch_arxiv,
@@ -33,17 +35,82 @@ def _noop_progress(step: str, data: dict) -> None:
     pass
 
 
-def retrieve_all_sources(
-    decomposed: dict, config: RunConfig, cache: Cache, client: Optional[LLMClient] = None,
+#: source name -> fetch fn, used both for the initial pass and for retrying
+#: individually-failed queries later (see `_retry_failed_queries`).
+_SOURCE_FN = {
+    "arxiv": fetch_arxiv,
+    "pubmed": fetch_pubmed,
+    "semantic_scholar": fetch_semantic_scholar,
+    "openalex": fetch_openalex,
+}
+
+
+def _source_kwargs(source: str, config: RunConfig) -> dict:
+    if source == "pubmed":
+        return {"email": config.pubmed_email, "api_key": config.ncbi_api_key}
+    if source == "semantic_scholar":
+        return {"api_key": config.semantic_scholar_api_key}
+    if source == "openalex":
+        return {"email": config.openalex_email}
+    return {}
+
+
+def _retry_failed_queries(
+    failed: list[dict], config: RunConfig, cache: Cache,
+    on_event: Optional[Callable[[dict], None]], max_passes: int = 3,
 ) -> list[Paper]:
     """
-    Parallel retrieval across all sources. If `client` is given and
-    `config.enable_query_rewrite` is True, rewrites queries for subtopics
-    that return fewer than `config.min_papers_per_subtopic` results.
+    Queries that exhausted their own HTTP-level retries (still rate-limited
+    after tenacity's backoff) land here instead of being silently dropped --
+    a transient 429 storm on one source shouldn't cost a subtopic all its
+    papers. Waits get longer each pass so a saturated API has time to recover.
     """
-    log.info("STEP 2 — Retrieval parallelo da tutte le sorgenti...")
+    recovered: list[Paper] = []
+    pending = list(failed)
+    for attempt in range(1, max_passes + 1):
+        if not pending:
+            break
+        wait_s = 15 * attempt
+        log.info(f"  {len(pending)} query rate-limited: nuovo tentativo tra {wait_s}s (round {attempt})")
+        if on_event:
+            on_event({"type": "retry_wait", "seconds": wait_s, "pending": len(pending), "attempt": attempt})
+        time.sleep(wait_s)
+
+        still_failed: list[dict] = []
+        for item in pending:
+            fn = _SOURCE_FN.get(item["source"])
+            if fn is None:
+                continue
+            kwargs = _source_kwargs(item["source"], config)
+            papers = fn(
+                [item["query"]], item["subtopic_id"], cache, config.max_results_per_source,
+                **kwargs, on_event=on_event, failed_out=still_failed,
+            )
+            recovered.extend(papers)
+        pending = still_failed
+
+    if pending:
+        log.warning(f"  {len(pending)} query non recuperate dopo i retry di rate-limit.")
+        if on_event:
+            on_event({"type": "retry_gave_up", "pending": len(pending)})
+    return recovered
+
+
+def retrieve_all_sources(
+    decomposed: dict, config: RunConfig, cache: Cache, client: Optional[LLMClient] = None,
+    on_event: Optional[Callable[[dict], None]] = None,
+) -> list[Paper]:
+    """
+    Parallel retrieval across all sources. If `client` and
+    `config.enable_query_rewrite` are True, rewrites queries for subtopics that
+    return fewer than `config.min_papers_per_subtopic` results. Queries that
+    hit a wall of 429s are retried (paced further apart) instead of being
+    dropped -- see `_retry_failed_queries`.
+    """
+    log.info("STEP 2 -- Retrieval parallelo da tutte le sorgenti...")
     all_papers: list[Paper] = []
     papers_by_subtopic: dict[str, list[Paper]] = {}
+    failed: list[dict] = []
 
     def _fetch_subtopic(subtopic: dict) -> list[Paper]:
         sid = subtopic["id"]
@@ -51,18 +118,19 @@ def retrieve_all_sources(
         sub_papers: list[Paper] = []
         with ThreadPoolExecutor(max_workers=4) as ex:
             futs = [
-                ex.submit(fetch_arxiv, queries, sid, cache, config.max_results_per_source),
+                ex.submit(fetch_arxiv, queries, sid, cache, config.max_results_per_source,
+                          on_event, failed),
                 ex.submit(
                     fetch_pubmed, queries, sid, cache, config.max_results_per_source,
-                    config.pubmed_email, config.ncbi_api_key,
+                    config.pubmed_email, config.ncbi_api_key, on_event, failed,
                 ),
                 ex.submit(
                     fetch_semantic_scholar, queries, sid, cache, config.max_results_per_source,
-                    config.semantic_scholar_api_key,
+                    config.semantic_scholar_api_key, on_event, failed,
                 ),
                 ex.submit(
                     fetch_openalex, queries, sid, cache, config.max_results_per_source,
-                    config.openalex_email,
+                    config.openalex_email, on_event, failed,
                 ),
             ]
             for f in as_completed(futs):
@@ -96,6 +164,9 @@ def retrieve_all_sources(
                     rewritten = _fetch_subtopic({"id": sid, "queries": new_queries})
                     all_papers.extend(rewritten)
                     log.info(f"    +{len(rewritten)} paper con query riscritte")
+
+    if failed:
+        all_papers.extend(_retry_failed_queries(failed, config, cache, on_event))
 
     log.info(f"  Paper grezzi recuperati: {len(all_papers)}")
     return all_papers
@@ -182,6 +253,7 @@ def run_pipeline(
         base_url=config.base_url or None,
         fallback_spec=config.fallback_model,
         stats=stats,
+        timeout=config.llm_timeout,
     )
     cache = Cache(config.cache_db)
 
@@ -197,9 +269,15 @@ def run_pipeline(
         # mutated a module-level CONFIG dict in place.
         min_year = config.min_year
         all_papers: list[Paper] = []
+        tune_pubmed(bool(config.ncbi_api_key))
+        tune_semantic_scholar(bool(config.semantic_scholar_api_key))
+
         on_progress("retrieve", {})
         for cycle in range(config.max_retry_cycles + 1):
-            papers = retrieve_all_sources(decomposed, config, cache, client=client)
+            papers = retrieve_all_sources(
+                decomposed, config, cache, client=client,
+                on_event=lambda ev: on_progress("retrieve", ev),
+            )
             all_papers.extend(papers)
 
             unique = deduplicate(all_papers)
@@ -231,6 +309,7 @@ def run_pipeline(
                 max_papers=config.citation_graph_max_papers,
                 api_key=config.semantic_scholar_api_key,
                 subtopic_id="citation_graph",
+                on_event=lambda ev: on_progress("citation_graph", ev),
             )
             if graph_papers:
                 combined = deduplicate(all_papers + graph_papers)

@@ -126,31 +126,33 @@ class LLMClient:
         base_url: Optional[str] = None,
         fallback_spec: Optional[str | ModelSpec] = None,
         stats: Optional[LLMStats] = None,
+        timeout: Optional[float] = 120.0,
     ):
         self.spec = ModelSpec.parse(spec) if isinstance(spec, str) else spec
         self.api_key = api_key
         self.stats = stats if stats is not None else LLMStats()
+        self.timeout = timeout
 
-        self._client = self._build_client(self.spec, api_key, base_url)
+        self._client = self._build_client(self.spec, api_key, base_url, timeout)
 
         self.fallback_spec = (
             ModelSpec.parse(fallback_spec) if isinstance(fallback_spec, str) else fallback_spec
         )
         self._fallback_client = (
-            self._build_client(self.fallback_spec, api_key, base_url)
+            self._build_client(self.fallback_spec, api_key, base_url, timeout)
             if self.fallback_spec is not None
             else None
         )
 
     @staticmethod
-    def _build_client(spec: ModelSpec, api_key: str, base_url: Optional[str]):
+    def _build_client(spec: ModelSpec, api_key: str, base_url: Optional[str], timeout: Optional[float] = 120.0):
         if spec.provider == "anthropic":
             import anthropic
-            return anthropic.Anthropic(api_key=api_key)
+            return anthropic.Anthropic(api_key=api_key, timeout=timeout)
 
         from openai import OpenAI
         resolved_base = base_url or _OPENAI_COMPATIBLE_BASE_URLS[spec.provider]
-        kwargs: dict = {"api_key": api_key or "not-needed"}
+        kwargs: dict = {"api_key": api_key or "not-needed", "timeout": timeout}
         if resolved_base:
             kwargs["base_url"] = resolved_base
         return OpenAI(**kwargs)

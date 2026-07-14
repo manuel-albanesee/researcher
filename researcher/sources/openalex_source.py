@@ -3,19 +3,26 @@ from __future__ import annotations
 
 import json
 import logging
-import time
+from typing import Optional
 
 import pyalex
 from pyalex import Works
 
 from researcher.cache import Cache, cache_key
 from researcher.models import Paper, normalize_paper
+from researcher.ratelimit import OPENALEX as _RATE
 
 log = logging.getLogger(__name__)
 
 
 def fetch_openalex(
-    queries: list[str], subtopic_id: str, cache: Cache, max_results: int, email: str = ""
+    queries: list[str],
+    subtopic_id: str,
+    cache: Cache,
+    max_results: int,
+    email: str = "",
+    on_event: Optional[callable] = None,
+    failed_out: Optional[list] = None,
 ) -> list[Paper]:
     if email:
         pyalex.config.email = email
@@ -27,7 +34,10 @@ def fetch_openalex(
             results.extend(json.loads(cached))
             continue
 
+        if on_event:
+            on_event({"source": "openalex", "type": "query", "subtopic_id": subtopic_id, "query": query})
         try:
+            _RATE.wait()
             works = (
                 Works()
                 .search(query)
@@ -78,7 +88,14 @@ def fetch_openalex(
                 }))
             cache.set(key, json.dumps(papers))
             results.extend(papers)
+            if on_event:
+                on_event({"source": "openalex", "type": "result", "subtopic_id": subtopic_id,
+                          "query": query, "count": len(papers)})
         except Exception as e:
             log.warning(f"  OpenAlex error per '{query}': {e}")
-        time.sleep(0.3)
+            if on_event:
+                on_event({"source": "openalex", "type": "error", "subtopic_id": subtopic_id,
+                          "query": query, "error": str(e)})
+            if failed_out is not None:
+                failed_out.append({"source": "openalex", "subtopic_id": subtopic_id, "query": query})
     return results

@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import threading
-import time
 from typing import Optional
 
 import requests
@@ -13,13 +11,11 @@ import requests
 from researcher.cache import Cache, cache_key
 from researcher.http import http_get
 from researcher.models import Paper, normalize_paper
+from researcher.ratelimit import SEMANTIC_SCHOLAR as _RATE
 
 log = logging.getLogger(__name__)
 
 SS_FIELDS = "title,authors,year,abstract,externalIds,citationCount,url"
-
-# Serializes requests to Semantic Scholar to avoid bursts of 429s.
-_SS_LOCK = threading.Semaphore(1)
 
 
 def _extract_ss_id_from_url(url: str) -> Optional[str]:
@@ -73,8 +69,20 @@ def _headers(api_key: str) -> dict:
 
 
 def fetch_semantic_scholar(
-    queries: list[str], subtopic_id: str, cache: Cache, max_results: int, api_key: str = ""
+    queries: list[str],
+    subtopic_id: str,
+    cache: Cache,
+    max_results: int,
+    api_key: str = "",
+    on_event: Optional[callable] = None,
+    failed_out: Optional[list] = None,
 ) -> list[Paper]:
+    """
+    `on_event(dict)` is an optional hook for CLI-visible activity (query start,
+    result count, error) — see `researcher.pipeline` for the event shape.
+    `failed_out`, if given, collects queries that exhausted retries so the
+    pipeline can retry them again later instead of silently dropping them.
+    """
     results: list[Paper] = []
     base_url = "https://api.semanticscholar.org/graph/v1/paper/search"
 
@@ -85,17 +93,18 @@ def fetch_semantic_scholar(
             results.extend(json.loads(cached))
             continue
 
+        if on_event:
+            on_event({"source": "semantic_scholar", "type": "query", "subtopic_id": subtopic_id, "query": query})
         try:
-            with _SS_LOCK:
-                resp = http_get(base_url, params={
-                    "query": query,
-                    "limit": max_results,
-                    "fields": SS_FIELDS,
-                }, headers=_headers(api_key), timeout=15)
-                time.sleep(1.0)  # respect the ~100 req/min unauthenticated rate limit
-            data = resp.json()
+            _RATE.wait()
+            resp = http_get(base_url, params={
+                "query": query,
+                "limit": max_results,
+                "fields": SS_FIELDS,
+            }, headers=_headers(api_key), timeout=15)
+            data = resp.json() or {}
             papers = []
-            for p in data.get("data", []):
+            for p in data.get("data", []) or []:
                 doi = (p.get("externalIds") or {}).get("DOI", "")
                 papers.append(normalize_paper("semantic_scholar", {
                     "title": p.get("title"),
@@ -109,8 +118,16 @@ def fetch_semantic_scholar(
                 }))
             cache.set(key, json.dumps(papers))
             results.extend(papers)
+            if on_event:
+                on_event({"source": "semantic_scholar", "type": "result", "subtopic_id": subtopic_id,
+                          "query": query, "count": len(papers)})
         except Exception as e:
             log.warning(f"  SemanticScholar error per '{query}': {e}")
+            if on_event:
+                on_event({"source": "semantic_scholar", "type": "error", "subtopic_id": subtopic_id,
+                          "query": query, "error": str(e)})
+            if failed_out is not None:
+                failed_out.append({"source": "semantic_scholar", "subtopic_id": subtopic_id, "query": query})
     return results
 
 
@@ -128,9 +145,8 @@ def resolve_paper_ss(url: str, cache: Cache, api_key: str = "") -> Optional[dict
 
     ss_url = f"https://api.semanticscholar.org/graph/v1/paper/{lookup_id}"
     try:
-        with _SS_LOCK:
-            resp = http_get(ss_url, params={"fields": SS_FIELDS}, headers=_headers(api_key), timeout=15)
-            time.sleep(1.0)
+        _RATE.wait()
+        resp = http_get(ss_url, params={"fields": SS_FIELDS}, headers=_headers(api_key), timeout=15)
         data = resp.json()
         cache.set(cache_k, json.dumps(data))
         return data
@@ -149,14 +165,13 @@ def get_ss_recommendations(ss_paper_id: str, cache: Cache, api_key: str = "") ->
 
     rec_url = f"https://api.semanticscholar.org/recommendations/v1/papers/forpaper/{ss_paper_id}"
     try:
-        with _SS_LOCK:
-            resp = http_get(
-                rec_url, params={"fields": SS_FIELDS, "limit": 10}, headers=_headers(api_key), timeout=15
-            )
-            time.sleep(1.0)
+        _RATE.wait()
+        resp = http_get(
+            rec_url, params={"fields": SS_FIELDS, "limit": 10}, headers=_headers(api_key), timeout=15
+        )
         papers = [
             _ss_paper_to_normalized(p)
-            for p in resp.json().get("recommendedPapers", [])
+            for p in (resp.json() or {}).get("recommendedPapers", []) or []
             if p.get("title")
         ]
         cache.set(cache_k, json.dumps(papers))
@@ -173,6 +188,7 @@ def fetch_ss_citation_graph(
     max_papers: int = 8,
     api_key: str = "",
     subtopic_id: str = "citation_graph",
+    on_event: Optional[callable] = None,
 ) -> list[Paper]:
     """
     Given a list of papers, retrieves their REFERENCES via the SS batch API.
@@ -205,16 +221,21 @@ def fetch_ss_citation_graph(
     )
     headers = {"Content-Type": "application/json", **_headers(api_key)}
 
+    if on_event:
+        on_event({"source": "semantic_scholar", "type": "query", "subtopic_id": subtopic_id,
+                  "query": f"citation graph ({len(ids_to_query)} paper)"})
     try:
-        with _SS_LOCK:
-            resp = requests.post(
-                batch_url, json={"ids": ids_to_query}, params={"fields": ref_fields},
-                headers=headers, timeout=30,
-            )
-            resp.raise_for_status()
-            time.sleep(1.0)
+        _RATE.wait()
+        resp = requests.post(
+            batch_url, json={"ids": ids_to_query}, params={"fields": ref_fields},
+            headers=headers, timeout=30,
+        )
+        resp.raise_for_status()
+        # The SS batch endpoint can return a bare `null` body (200 status) when
+        # it can't process the batch under load — guard rather than iterate None.
+        batch_data = resp.json()
         new_papers: list[Paper] = []
-        for entry in resp.json():
+        for entry in (batch_data or []):
             if not entry:
                 continue
             for ref in entry.get("references", []):
@@ -225,6 +246,9 @@ def fetch_ss_citation_graph(
         return new_papers
     except Exception as e:
         log.warning(f"  Citation graph batch fallito: {e}")
+        if on_event:
+            on_event({"source": "semantic_scholar", "type": "error", "subtopic_id": subtopic_id,
+                      "query": "citation graph", "error": str(e)})
         return []
 
 
@@ -239,14 +263,13 @@ def fetch_ss_references_for_paper(
 
     ref_url = f"https://api.semanticscholar.org/graph/v1/paper/{ss_paper_id}/references"
     try:
-        with _SS_LOCK:
-            resp = http_get(
-                ref_url, params={"fields": SS_FIELDS, "limit": 20}, headers=_headers(api_key), timeout=15
-            )
-            time.sleep(1.0)
+        _RATE.wait()
+        resp = http_get(
+            ref_url, params={"fields": SS_FIELDS, "limit": 20}, headers=_headers(api_key), timeout=15
+        )
         papers = []
-        for item in resp.json().get("data", []):
-            ref = item.get("citedPaper", {})
+        for item in (resp.json() or {}).get("data", []) or []:
+            ref = item.get("citedPaper", {}) or {}
             if ref.get("title"):
                 papers.append(_ss_paper_to_normalized(ref, subtopic_id))
         cache.set(cache_k, json.dumps(papers))
@@ -290,14 +313,15 @@ def resolve_papers_ss_batch(
     headers = {"Content-Type": "application/json", **_headers(api_key)}
 
     try:
-        with _SS_LOCK:
-            resp = requests.post(
-                batch_url, json={"ids": ids_to_fetch}, params={"fields": SS_FIELDS},
-                headers=headers, timeout=30,
-            )
-            resp.raise_for_status()
-            time.sleep(1.0)
-        for lid, entry in zip(ids_to_fetch, resp.json()):
+        _RATE.wait()
+        resp = requests.post(
+            batch_url, json={"ids": ids_to_fetch}, params={"fields": SS_FIELDS},
+            headers=headers, timeout=30,
+        )
+        resp.raise_for_status()
+        # As above: batch endpoint can return `null` instead of a list under load.
+        batch_data = resp.json() or []
+        for lid, entry in zip(ids_to_fetch, batch_data):
             cache_k = cache_key("ss_resolve", lid)
             if entry and entry.get("title"):
                 cache.set(cache_k, json.dumps(entry))

@@ -419,6 +419,7 @@ def run_expansion_pipeline(
     client = LLMClient(
         config.model, api_key, base_url=config.base_url or None,
         fallback_spec=config.fallback_model, stats=stats,
+        timeout=config.llm_timeout,
     )
     cache = Cache(config.cache_db)
 

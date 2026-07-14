@@ -4,13 +4,20 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import threading
+import time
+from collections import deque
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from rich.console import Console
+from rich.live import Live
 from rich.logging import RichHandler
+from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
+from rich.text import Text
 
 from researcher import __version__
 from researcher.config import RunConfig, init_config_interactive, load_config, require_api_key
@@ -82,6 +89,99 @@ def _non_none(**kwargs) -> dict:
     return {k: v for k, v in kwargs.items() if v is not None and v is not False}
 
 
+def _truncate(text: str, width: int = 70) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+_SOURCE_ICON = {
+    "arxiv": "arXiv",
+    "pubmed": "PubMed",
+    "semantic_scholar": "S2",
+    "openalex": "OpenAlex",
+}
+
+
+class _ActivityFeed:
+    """
+    Live-updating "what's happening right now" feed — the query/source/result
+    stream and rate-limit countdown that make a CLI research run feel like a
+    Perplexity/Gemini deep-research chat instead of a silent spinner.
+
+    Rendered via `__rich_console__` on `_LiveView` below, which Rich's Live
+    re-invokes on every auto-refresh tick — so the countdown line recomputes
+    its remaining seconds each tick with no extra timer thread required.
+    """
+
+    def __init__(self, maxlen: int = 14):
+        self._lines: deque[tuple[str, str, str]] = deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+        self._countdown_until: Optional[float] = None
+        self._countdown_label = ""
+
+    def add(self, line: str, style: str = "") -> None:
+        with self._lock:
+            self._lines.append((datetime.now().strftime("%H:%M:%S"), line, style))
+
+    def start_countdown(self, seconds: float, label: str) -> None:
+        with self._lock:
+            self._countdown_until = time.monotonic() + seconds
+            self._countdown_label = label
+
+    def clear_countdown(self) -> None:
+        with self._lock:
+            self._countdown_until = None
+
+    def on_event(self, data: dict) -> None:
+        etype = data.get("type")
+        source = _SOURCE_ICON.get(data.get("source", ""), data.get("source", ""))
+        query = _truncate(data.get("query", ""))
+        if etype == "query":
+            self.add(f"🔎 {source}: \"{query}\"")
+        elif etype == "result":
+            n = data.get("count", 0)
+            self.add(f"  ✓ {source}: {n} risultat{'o' if n == 1 else 'i'} — \"{query}\"", "green")
+        elif etype == "error":
+            self.add(f"  ✗ {source}: errore su \"{query}\" — {_truncate(str(data.get('error', '')), 50)}", "red")
+        elif etype == "retry_wait":
+            self.start_countdown(
+                data["seconds"],
+                f"⏳ {data['pending']} query rate-limited, nuovo tentativo (round {data['attempt']})",
+            )
+        elif etype == "retry_gave_up":
+            self.clear_countdown()
+            self.add(f"⚠ {data['pending']} query non recuperate dopo i retry di rate-limit", "yellow")
+
+    def render(self) -> Table:
+        table = Table.grid(padding=(0, 1))
+        table.add_column(style="dim", width=8)
+        table.add_column()
+        with self._lock:
+            lines = list(self._lines)
+            countdown_until = self._countdown_until
+            countdown_label = self._countdown_label
+        if not lines and countdown_until is None:
+            table.add_row("", Text("in attesa dei primi risultati…", style="dim italic"))
+        for ts, line, style in lines:
+            table.add_row(ts, Text(line, style=style) if style else line)
+        if countdown_until is not None:
+            remaining = max(0.0, countdown_until - time.monotonic())
+            table.add_row("", Text(f"{countdown_label} — {remaining:0.0f}s", style="bold yellow"))
+        return table
+
+
+class _LiveView:
+    """Combines the step progress bar with the activity feed into one Live-rendered block."""
+
+    def __init__(self, progress: Progress, feed: _ActivityFeed):
+        self.progress = progress
+        self.feed = feed
+
+    def __rich_console__(self, console, options):
+        yield self.progress
+        yield Panel(self.feed.render(), title="[bold]Attività[/bold]", border_style="dim", padding=(0, 1))
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     overrides = _non_none(
         model=args.model,
@@ -90,6 +190,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         lang=args.lang,
         pubmed_email=args.pubmed_email,
         output_dir=args.output_dir,
+        llm_timeout=args.llm_timeout,
     )
     if args.no_hierarchical:
         overrides["hierarchical_synthesis"] = False
@@ -129,15 +230,22 @@ def cmd_run(args: argparse.Namespace) -> int:
             console.print("Annullato.")
             return 1
 
-    with Progress(
+    progress = Progress(
         SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
-        TimeElapsedColumn(), console=console, transient=False,
-    ) as progress:
-        task_id = progress.add_task(_STEP_LABELS["decompose"], total=None)
+        TimeElapsedColumn(), console=console,
+    )
+    task_id = progress.add_task(_STEP_LABELS["decompose"], total=None)
+    feed = _ActivityFeed()
 
-        def on_progress(step: str, data: dict) -> None:
+    def on_progress(step: str, data: dict) -> None:
+        if not data:
+            # plain step transition (no activity payload)
             progress.update(task_id, description=_STEP_LABELS.get(step, step))
+            feed.add(f"▶ {_STEP_LABELS.get(step, step)}", "bold cyan")
+            return
+        feed.on_event(data)
 
+    with Live(_LiveView(progress, feed), console=console, refresh_per_second=4, transient=False):
         try:
             output_path = run_pipeline(thought, config, on_progress=on_progress)
         except SystemExit as e:
@@ -272,6 +380,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--lang", choices=["it", "en"], default=None)
     p_run.add_argument("--pubmed-email", default=None)
     p_run.add_argument("--output-dir", default=None)
+    p_run.add_argument(
+        "--llm-timeout", type=float, default=None,
+        help="Timeout in secondi per chiamata LLM (default 120; alza per endpoint locali lenti come LM Studio/Ollama)",
+    )
     p_run.add_argument(
         "--reflect", action="store_true",
         help="Self-reflection LLM su ogni sezione (raddoppia le chiamate).",
