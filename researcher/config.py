@@ -60,6 +60,9 @@ class RunConfig:
     fallback_model: str = "github://gpt-4o-mini"
     api_key: str = ""
     base_url: str = ""
+    #: seconds before an LLM call is aborted; local/custom endpoints (e.g. LM
+    #: Studio, Ollama) can be much slower than hosted APIs on long completions
+    llm_timeout: float = 120.0
     temperature: float = 0.0
     max_tokens_decompose: int = 1500
     max_tokens_synthesize: int = 4000
@@ -138,6 +141,7 @@ _ENV_MAP = {
     "fallback_model": "RESEARCHER_FALLBACK_MODEL",
     "api_key": "RESEARCHER_API_KEY",
     "base_url": "RESEARCHER_BASE_URL",
+    "llm_timeout": "RESEARCHER_LLM_TIMEOUT",
     "lang": "RESEARCHER_LANG",
     "pubmed_email": "PUBMED_EMAIL",
     "ncbi_api_key": "NCBI_API_KEY",
